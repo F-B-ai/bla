@@ -98,6 +98,12 @@ service firebase.storage {
       return attivo() && ruolo() in ['owner', 'manager'];
     }
 
+    // Il titolare e nessun altro: per le foto del corpo, che il
+    // manager vede solo se segue l'allievo (e allora passa dal server).
+    function soloTitolare() {
+      return attivo() && ruolo() == 'owner';
+    }
+
     // La persona stessa, e nessun altro.
     function propria(uid) {
       return autenticato() && request.auth.uid == uid;
@@ -118,10 +124,25 @@ service firebase.storage {
       allow delete: if titolare();
     }
 
+    // 13 dicembre 2026 — LE FOTO POSTURALI
+    // Si guardano solo attraverso il server (fotoPostura), che sa chi
+    // segue quale allievo: queste regole non leggono Firestore in
+    // produzione (vedi sopra), quindi da qui non si può sapere se un
+    // coach segue un allievo. Qui le apre direttamente solo il
+    // titolare, o l'allievo le proprie.
+    //
+    // Prima c'era «allow write: if staff()»: in Storage «write»
+    // comprende anche cancellare e sovrascrivere. La riga «delete: if
+    // titolare()» sotto non toglieva niente, perché le regole si
+    // sommano: qualsiasi collaboratore poteva cancellare le foto.
+    // Adesso lo staff può solo AGGIUNGERE una foto nuova; nessuno la
+    // sovrascrive; la cancella solo il titolare.
     match /postural/{studentId}/{fileName} {
-      allow read: if staff() || propria(studentId);
-      allow write: if staff();
-      allow delete: if titolare();
+      allow read: if soloTitolare() || propria(studentId);
+      // `resource == null`: solo un file che non c'è ancora. Una foto
+      // esistente non si sostituisce, nemmeno con lo stesso nome.
+      allow create: if staff() && resource == null && request.resource.size < 20 * 1024 * 1024;
+      allow delete: if soloTitolare();
     }
 
     match /bia/{studentId}/{fileName} {
@@ -191,9 +212,18 @@ service firebase.storage {
     // Serviva un elenco su tutto il bucket, ed è per quello che
     // esisteva il carattere jolly. Adesso l'elenco c'è ancora, ma
     // solo per il titolare: non per «chiunque sia autenticato».
+    //
+    // 13 dicembre 2026: «titolare()» qui comprendeva anche il manager.
+    // Le regole si sommano, quindi questo carattere jolly dava a ogni
+    // manager il potere di leggere, sovrascrivere e cancellare QUALSIASI
+    // file dello studio — foto posturali comprese — scavalcando tutte le
+    // regole per cartella scritte sopra. Era l'ultimo potere da titolare
+    // rimasto al manager dopo la «scelta A» del 9 novembre. Lo strumento
+    // di gestione spazio è solo del titolare (StaffTabsV2, blocco
+    // owner), e ogni cartella usata dall'app ha la sua regola qui sopra.
 
     match /{allPaths=**} {
-      allow read, write, delete: if titolare();
+      allow read, write, delete: if soloTitolare();
     }
   }
 }

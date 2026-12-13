@@ -129,7 +129,7 @@ describe('il cancello tracciato', () => {
     expect(traccia).toMatch(/const REGISTRO = "registro";/);
     // aggiunge e basta: niente set, update o delete sul Registro (la
     // sola `.update(` ammessa è quella dell'impronta crittografica)
-    const senzaImpronta = traccia.replace(/createHash\("sha1"\)\.update\([^)]*\)\)/g, '');
+    const senzaImpronta = traccia.replace(/createHash\("sha1"\)\.update\([^)]*\)\)?/g, '');
     expect(senzaImpronta).not.toMatch(/\.(set|update|delete)\(/);
     // i tentativi: `create` con un nome fisso per ora, persona e tipo
     expect(traccia).toMatch(/collection\(REGISTRO\)\.doc\(id\)\.create\(dati\)/);
@@ -138,8 +138,11 @@ describe('il cancello tracciato', () => {
 
   it('il Registro dell\'app conosce le nuove voci', () => {
     const dominio = leggi('src', 'domain', 'registro.ts');
-    expect(dominio).toMatch(/\| 'tentato';/);
+    expect(dominio).toMatch(/\| 'tentato'/);
     expect(dominio).toMatch(/\| 'accesso'/);
+    // 13 dicembre 2026: le righe della postura, scritte solo dal server
+    expect(dominio).toMatch(/\| 'visto'/);
+    expect(dominio).toMatch(/\| 'valutazione'/);
   });
 
   it('le regole del Registro non sono cambiate: si aggiunge, non si modifica, lo legge il titolare', () => {
@@ -172,5 +175,69 @@ describe('il controllo accessi è del titolare', () => {
     expect(nav.slice(da, a)).toMatch(/StudioStack\.Screen name="ControlloAccessi" component=\{ControlloAccessiScreen\}/);
     expect(nav.slice(a)).not.toMatch(/ControlloAccessi/);
     expect((nav.match(/route: 'ControlloAccessi'/g) || []).length).toBe(1);
+  });
+});
+
+// ============================================================
+// 13 dicembre 2026 — LE FOTO POSTURALI
+// ============================================================
+describe('le foto posturali', () => {
+  const f = leggi('functions', 'src', 'postura.ts');
+
+  it('fotoPostura decide chi può vedere PRIMA di leggere il file', () => {
+    const c = f.slice(f.indexOf('export const fotoPostura = onCall('));
+    expect(c.indexOf('motivoAccessoPostura(')).toBeGreaterThan(-1);
+    expect(c.indexOf('motivoAccessoPostura(')).toBeLessThan(c.indexOf('.download('));
+    expect(c).toMatch(/"permission-denied"/);
+    expect(c).toMatch(/percorsoDellAllievo\(/);
+  });
+
+  it('cancellare e proteggere le foto è solo del titolare, con il cancello tracciato', () => {
+    for (const nome of ['eliminaValutazione', 'eliminaTutteValutazioni', 'proteggiFotoPosturali']) {
+      const c = f.slice(f.indexOf(`export const ${nome} = onCall(`));
+      expect(c.indexOf('await soloTitolareTracciato(')).toBeGreaterThan(-1);
+      expect(c.indexOf('await soloTitolareTracciato(')).toBeLessThan(c.indexOf('.get()'));
+    }
+  });
+
+  it('la migrazione senza conferma conta e basta', () => {
+    const c = f.slice(f.indexOf('export const proteggiFotoPosturali = onCall('));
+    expect(c.indexOf('if (!conferma) return')).toBeGreaterThan(-1);
+    expect(c.indexOf('if (!conferma) return')).toBeLessThan(c.indexOf('.download('));
+    // prima le copie, poi le valutazioni, SOLO ALLA FINE gli originali
+    expect(c.indexOf('.save(')).toBeLessThan(c.indexOf('b.update('));
+    expect(c.indexOf('b.update(')).toBeLessThan(c.indexOf('.delete('));
+  });
+
+  it('le valutazioni: le cancella solo il titolare e si creano col consenso', () => {
+    const regole = leggi('firestore.rules');
+    const i = regole.indexOf('match /posturalAssessments/{assessmentId}');
+    const b = regole.slice(i, regole.indexOf('\n    }', i));
+    expect(b).toMatch(/allow delete: if isOwner\(\);/);
+    expect(b).toMatch(/consensoFotoPosturali\(request\.resource\.data\.studentId\)/);
+    expect(b).not.toMatch(/allow read: if isStaff\(\)/);
+  });
+
+  it('nell\'archivio delle foto lo staff aggiunge e basta: niente «write», che comprende cancellare', () => {
+    const regole = leggi('storage.rules');
+    const i = regole.indexOf('match /postural/{studentId}/{fileName}');
+    const b = regole.slice(i, regole.indexOf('\n    }', i));
+    expect(b).not.toMatch(/allow write/);
+    expect(b).toMatch(/allow delete: if soloTitolare\(\);/);
+    expect(b).toMatch(/allow read: if soloTitolare\(\) \|\| propria\(studentId\);/);
+  });
+
+  it('il carattere jolly dell\'archivio è del solo titolare, non del manager', () => {
+    const regole = leggi('storage.rules');
+    const i = regole.lastIndexOf('match /{allPaths=**}');
+    const b = regole.slice(i, regole.indexOf('\n    }', i));
+    expect(b).toMatch(/allow read, write, delete: if soloTitolare\(\);/);
+  });
+
+  it('le nuove funzioni sono esportate', () => {
+    const indice = leggi('functions', 'src', 'index.ts');
+    for (const nome of ['fotoPostura', 'eliminaValutazione', 'eliminaTutteValutazioni', 'registraConsensoCartaceo', 'proteggiFotoPosturali']) {
+      expect(indice).toContain(nome);
+    }
   });
 });

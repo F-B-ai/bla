@@ -9,6 +9,10 @@ export {controlloAccessi} from "./accessi";
 export {calIngest, calKeyRotate, calLiberi} from "./cal";
 export {validaInvito} from "./inviti";
 export {inviaAvvisoPush} from "./avvisi";
+export {
+  fotoPostura, eliminaValutazione, eliminaTutteValutazioni,
+  registraConsensoCartaceo, proteggiFotoPosturali,
+} from "./postura";
 
 admin.initializeApp();
 

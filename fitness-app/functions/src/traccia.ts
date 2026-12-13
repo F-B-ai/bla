@@ -26,8 +26,10 @@ const db = () => admin.firestore();
 
 const REGISTRO = "registro";
 
-export type AzioneAccesso = "creato" | "modificato" | "eliminato" | "tentato";
-export type OggettoTraccia = "accesso" | "pagamento" | "applicazione";
+export type AzioneAccesso =
+  "creato" | "modificato" | "eliminato" | "tentato" | "visto" | "registrato";
+export type OggettoTraccia =
+  "accesso" | "pagamento" | "applicazione" | "valutazione" | "consenso";
 
 interface Persona {
   nome: string;
@@ -78,6 +80,12 @@ export const tracciaAccesso = async (riga: {
   oggetto?: OggettoTraccia;
   /** per i tentativi: che cosa si stava provando a fare */
   tentativo?: string;
+  /**
+   * 13 dicembre 2026. Una riga sola per ora con questa chiave, per
+   * persona: chi apre dieci volte di fila le foto della stessa
+   * valutazione lascia una riga, non dieci.
+   */
+  unaVoltaPerOra?: string;
 }): Promise<void> => {
   try {
     const bersaglio = idValido(riga.bersaglio);
@@ -99,17 +107,18 @@ export const tracciaAccesso = async (riga: {
     };
     if (riga.tentativo) dati.tentativo = testoSicuro(riga.tentativo, 120);
 
-    if (riga.azione !== "tentato") {
+    const chiave = riga.azione === "tentato" ? String(riga.tentativo || "") : riga.unaVoltaPerOra;
+    if (chiave === undefined) {
       await db().collection(REGISTRO).add(dati);
       return;
     }
     const ora = new Date().toISOString().slice(0, 13); // AAAA-MM-GGTHH
-    const tipo = createHash("sha1").update(String(riga.tentativo || "")).digest("hex").slice(0, 12);
-    const id = `tentato_${idValido(riga.chi) || "anonimo"}_${tipo}_${ora}`;
+    const tipo = createHash("sha1").update(chiave).digest("hex").slice(0, 12);
+    const id = `${riga.azione}_${idValido(riga.chi) || "anonimo"}_${tipo}_${ora}`;
     try {
       await db().collection(REGISTRO).doc(id).create(dati);
     } catch (err) {
-      // 6 = ALREADY_EXISTS: il tentativo di quest'ora è già scritto.
+      // 6 = ALREADY_EXISTS: la riga di quest'ora è già scritta.
       if ((err as {code?: number})?.code !== 6) throw err;
     }
   } catch (err) {

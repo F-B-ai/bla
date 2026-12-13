@@ -718,12 +718,45 @@ service cloud.firestore {
       allow delete: if isStaff() || resource.data.studentId == request.auth.uid;
     }
 
-    // Postural assessments - dati sanitari sensibili
+    // ------------------------------------------------------------
+    // FOTO E VALUTAZIONI POSTURALI — 13 dicembre 2026
+    // ------------------------------------------------------------
+    // Dati sul corpo di una persona. Fino a oggi li leggeva, modificava
+    // e cancellava QUALSIASI membro dello staff, anche chi
+    // quell'allievo non lo segue. Il titolare ha deciso: li vedono
+    // lui, l'allievo stesso e chi lo segue.
+    //
+    // «Chi lo segue» è la stessa regola di src/domain/accessoPostura.ts
+    // e della schermata: un coach in assignedCollaboratorIds, il coach
+    // del vecchio campo assignedCollaboratorId, o il manager in
+    // assignedManagerId. Un manager vede solo gli allievi che segue.
+    //
+    // Una valutazione nuova si crea solo se l'allievo ha dato il
+    // consenso alle foto posturali (dall'app, o firmato su carta e
+    // registrato dal server). Si cancella solo dal titolare: e la
+    // cancellazione vera, foto comprese, la fa il server
+    // (functions/src/postura.ts, eliminaValutazione).
+    function seguitoDa(studentId) {
+      let s = get(/databases/$(database)/documents/users/$(studentId)).data;
+      return request.auth.uid in s.get('assignedCollaboratorIds', [])
+        || s.get('assignedCollaboratorId', '') == request.auth.uid
+        || s.get('assignedManagerId', '') == request.auth.uid;
+    }
+
+    function consensoFotoPosturali(studentId) {
+      let c = /databases/$(database)/documents/consents/$(studentId);
+      return exists(c) && get(c).data.get('choices', {}).get('posturalAI', false) == true;
+    }
+
     match /posturalAssessments/{assessmentId} {
-      allow read: if isStaff() || resource.data.studentId == request.auth.uid;
-      allow create: if isStaff();
-      allow update: if isStaff();
-      allow delete: if isStaff();
+      allow read: if isOwner()
+        || (isAuthenticated() && resource.data.studentId == request.auth.uid)
+        || (isStaff() && seguitoDa(resource.data.studentId));
+      allow create: if (isOwner() || (isStaff() && seguitoDa(request.resource.data.studentId)))
+        && consensoFotoPosturali(request.resource.data.studentId);
+      allow update: if (isOwner() || (isStaff() && seguitoDa(resource.data.studentId)))
+        && request.resource.data.studentId == resource.data.studentId;
+      allow delete: if isOwner();
     }
 
     // Nutritional consultations

@@ -30,7 +30,13 @@ import {
   createAssessment,
   getStudentAssessments,
   generateProgressReport,
+  fotoPosturaDalServer,
+  eliminaValutazioneCompleta,
+  registraConsensoCartaceo,
+  proteggiFotoPosturali,
 } from '../../services/posturalService';
+import { hasStudentConsent } from '../../services/consentService';
+import { FotoPostura } from '../../components/postura/FotoPostura';
 import { analyzePostureWithAI, comparePostureWithAI, AIPosturalAnalysis, AIPosturalComparison, ensureAIApiKey } from '../../services/aiService';
 import { measurePostureFromPhotos } from '../../services/postureMeasure';
 import { costruisciModelloDalleFoto } from '../../services/modello3dService';
@@ -151,6 +157,13 @@ export const PosturalAssessmentScreen: React.FC = () => {
   // Evolution report
   const [showEvolution, setShowEvolution] = useState(false);
 
+  // Consenso alle foto posturali dell'allievo scelto (13 dicembre 2026):
+  // senza, non si scattano, non si analizzano e non si salvano foto.
+  const [consensoFoto, setConsensoFoto] = useState<'sconosciuto' | 'si' | 'no'>('sconosciuto');
+  const [registrandoConsenso, setRegistrandoConsenso] = useState(false);
+  const [eliminando, setEliminando] = useState(false);
+  const [proteggendo, setProteggendo] = useState(false);
+
   // -----------------------------------------------------------------------
   // Load students
   // -----------------------------------------------------------------------
@@ -180,15 +193,153 @@ export const PosturalAssessmentScreen: React.FC = () => {
     } else {
       setPreviousAssessments([]);
     }
+    setConsensoFoto('sconosciuto');
+    let vivo = true;
+    if (selectedStudentId) {
+      hasStudentConsent(selectedStudentId, 'posturalAI')
+        .then((ok) => { if (vivo) setConsensoFoto(ok ? 'si' : 'no'); })
+        .catch(() => { if (vivo) setConsensoFoto('no'); });
+    }
     setSelectedForComparison([]);
     setShowComparison(false);
     setShowEvolution(false);
+    return () => { vivo = false; };
   }, [selectedStudentId]);
+
+  /**
+   * Il consenso c'è? Se no lo dice e ferma. Lo chiamano lo scatto,
+   * l'analisi, il modello 3D e il salvataggio.
+   */
+  const consensoOk = (): boolean => {
+    if (!selectedStudentId) {
+      crossAlert('Allievo', 'Scegli prima l\'allievo.');
+      return false;
+    }
+    if (consensoFoto === 'si') return true;
+    crossAlert(
+      'Consenso mancante',
+      consensoFoto === 'sconosciuto'
+        ? 'Sto ancora controllando il consenso alle foto posturali di questo allievo: riprova tra un istante.'
+        : 'Questo allievo non ha dato il consenso alle foto posturali. Senza consenso le foto non si scattano, non si analizzano e non si salvano. Se ha firmato il modulo su carta, registralo qui sopra.'
+    );
+    return false;
+  };
+
+  const handleConsensoCartaceo = () => {
+    if (!selectedStudentId) return;
+    const allievo = students.find((x) => x.id === selectedStudentId);
+    const nome = allievo ? `${allievo.name} ${allievo.surname}`.trim() : 'questo allievo';
+    crossAlert(
+      'Consenso firmato su carta',
+      `Confermi di avere il modulo di consenso alle foto posturali firmato da ${nome}? Resterà scritto nel Registro che l'hai registrato tu, con data e ora. Conserva il modulo di carta.`,
+      [
+        { text: 'Annulla', style: 'cancel' },
+        {
+          text: 'Registra',
+          onPress: async () => {
+            setRegistrandoConsenso(true);
+            try {
+              await registraConsensoCartaceo(selectedStudentId);
+              setConsensoFoto('si');
+              crossAlert('Fatto', 'Consenso registrato.');
+            } catch (err) {
+              const codice = String((err as { code?: string })?.code || '');
+              crossAlert('Non registrato', codice.includes('permission-denied')
+                ? 'Puoi registrare il consenso solo per gli allievi che segui.'
+                : `Non sono riuscito a registrare il consenso. ${err instanceof Error ? err.message : ''}`);
+            } finally {
+              setRegistrandoConsenso(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  /**
+   * I link vecchi delle foto (fino al 13 dicembre 2026 ogni foto si
+   * salvava con un link che la apre a chiunque lo abbia). Prima si
+   * conta, poi — solo se il titolare conferma — si spengono.
+   */
+  const handleProteggiFoto = async () => {
+    setProteggendo(true);
+    try {
+      const prova = await proteggiFotoPosturali(false);
+      if (prova.fotoConLink === 0 && prova.valutazioniConLink === 0) {
+        crossAlert('Foto protette', `Nessun link vecchio da spegnere: le ${prova.foto} foto si vedono solo dall'app, a chi ne ha diritto.`);
+        return;
+      }
+      crossAlert(
+        'Link vecchi delle foto',
+        `${prova.fotoConLink} foto su ${prova.foto} si aprono ancora con un link permanente, e ${prova.valutazioniConLink} valutazioni lo usano.\n\nSpegnendoli, ogni foto viene ricopiata senza link e l'originale cancellato: dall'app le foto si vedono come prima, a chi ne ha diritto. Resta scritto nel Registro.`,
+        [
+          { text: 'Annulla', style: 'cancel' },
+          {
+            text: 'Spegni i link',
+            onPress: async () => {
+              setProteggendo(true);
+              try {
+                const r = await proteggiFotoPosturali(true);
+                crossAlert(
+                  r.errori ? 'Fatto in parte' : 'Fatto',
+                  `${r.linkSpenti ?? 0} link spenti, ${r.valutazioniAggiornate ?? 0} valutazioni aggiornate.` +
+                    (r.errori ? `\n${r.errori} foto da riprovare: premi di nuovo il pulsante.` : ''),
+                );
+              } catch (err) {
+                crossAlert('Non riuscito', err instanceof Error ? err.message : 'Riprova.');
+              } finally {
+                setProteggendo(false);
+              }
+            },
+          },
+        ],
+      );
+    } catch (err) {
+      const codice = String((err as { code?: string })?.code || '');
+      crossAlert('Non riuscito', codice.includes('permission-denied')
+        ? 'Solo il titolare può farlo.'
+        : `Non sono riuscito a controllare le foto. ${err instanceof Error ? err.message : ''}`);
+    } finally {
+      setProteggendo(false);
+    }
+  };
+
+  const handleEliminaValutazione = (a: PosturalAssessment) => {
+    crossAlert(
+      'Elimina valutazione',
+      `Elimino la valutazione del ${giorno(a.date)} con tutte le sue foto? L'operazione non si annulla e resta scritta nel Registro.`,
+      [
+        { text: 'Annulla', style: 'cancel' },
+        {
+          text: 'Elimina',
+          style: 'destructive',
+          onPress: async () => {
+            setEliminando(true);
+            try {
+              const { foto } = await eliminaValutazioneCompleta(a.id);
+              setDetailAssessment(null);
+              setPreviousAssessments((prev) => prev.filter((x) => x.id !== a.id));
+              setSelectedForComparison((prev) => prev.filter((x) => x !== a.id));
+              crossAlert('Fatto', `Valutazione eliminata, con ${foto} foto.`);
+            } catch (err) {
+              const codice = String((err as { code?: string })?.code || '');
+              crossAlert('Non eliminata', codice.includes('permission-denied')
+                ? 'Solo il titolare può eliminare una valutazione.'
+                : `Non sono riuscito a eliminarla. ${err instanceof Error ? err.message : ''}`);
+            } finally {
+              setEliminando(false);
+            }
+          },
+        },
+      ],
+    );
+  };
 
   // -----------------------------------------------------------------------
   // Image picker
   // -----------------------------------------------------------------------
   const pickImage = async (view: PhotoView) => {
+    if (!consensoOk()) return;
     if (Platform.OS !== 'web') {
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (status !== 'granted') {
@@ -268,6 +419,7 @@ export const PosturalAssessmentScreen: React.FC = () => {
   // AI Analysis
   // -----------------------------------------------------------------------
   const handleAIAnalysis = async () => {
+    if (!consensoOk()) return;
     if (!frontImage && !sideLeftImage && !sideRightImage && !backImage) {
       crossAlert('Errore', 'Carica almeno una foto per l\'analisi AI');
       return;
@@ -327,6 +479,7 @@ export const PosturalAssessmentScreen: React.FC = () => {
   }, [frontImage, sideLeftImage, sideRightImage, backImage]);
 
   const handleModello3D = async () => {
+    if (!consensoOk()) return;
     if (!frontImage && !backImage) {
       crossAlert('Modello 3D', 'Serve la foto frontale (o la posteriore). Con il profilo diventa tridimensionale.');
       return;
@@ -408,6 +561,9 @@ export const PosturalAssessmentScreen: React.FC = () => {
   const handleSave = async () => {
     if (!user || findings.length === 0) { crossAlert('Errore', 'Aggiungi almeno un\'osservazione'); return; }
     if (!selectedStudentId) { crossAlert('Errore', 'Seleziona un allievo'); return; }
+    // Ricontrollato qui, non solo allo scatto: le foto non si caricano
+    // nemmeno, se poi la valutazione non potrebbe essere salvata.
+    if ((frontImage || sideLeftImage || sideRightImage || backImage) && !consensoOk()) return;
 
     setSaving(true);
     try {
@@ -611,20 +767,32 @@ export const PosturalAssessmentScreen: React.FC = () => {
     setAiComparison(null);
     try {
       const student = students.find((s) => s.id === selectedStudentId);
+      // Le foto vecchie non si aprono più da un link: le dà il server,
+      // a chi segue l'allievo. Una foto che non arriva non ferma il
+      // confronto: l'AI lavora con quelle che ci sono.
+      const foto = async (a: PosturalAssessment, vista: PhotoView): Promise<string | undefined> => {
+        if (!getAssessmentImageUrl(a, vista)) return undefined;
+        try { return (await fotoPosturaDalServer(a.id, vista)) || undefined; } catch { return undefined; }
+      };
+      const profilo = (a: PosturalAssessment): PhotoView => (getSideLeftUrl(a) ? 'side_left' : 'side_right');
+      const [pF, pS, pB, dF, dS, dB] = await Promise.all([
+        foto(beforeA, 'front'), foto(beforeA, profilo(beforeA)), foto(beforeA, 'back'),
+        foto(afterA, 'front'), foto(afterA, profilo(afterA)), foto(afterA, 'back'),
+      ]);
       const result = await comparePostureWithAI(
         {
           date: toDate(beforeA.date).toLocaleDateString('it-IT'),
-          front: beforeA.frontImageUrl || undefined,
-          side: getSideLeftUrl(beforeA) || getSideRightUrl(beforeA) || undefined,
-          back: beforeA.backImageUrl || undefined,
+          front: pF,
+          side: pS,
+          back: pB,
           findings: beforeA.findings || [],
           aiAnalysis: beforeA.aiAnalysis || undefined,
         },
         {
           date: toDate(afterA.date).toLocaleDateString('it-IT'),
-          front: afterA.frontImageUrl || undefined,
-          side: getSideLeftUrl(afterA) || getSideRightUrl(afterA) || undefined,
-          back: afterA.backImageUrl || undefined,
+          front: dF,
+          side: dS,
+          back: dB,
           findings: afterA.findings || [],
           aiAnalysis: afterA.aiAnalysis || undefined,
         },
@@ -684,6 +852,44 @@ export const PosturalAssessmentScreen: React.FC = () => {
         selectedId={selectedStudentId}
         onSelect={(id) => setSelectedStudentId(id)}
       />
+
+      {isOwner ? (
+        <TouchableOpacity
+          style={styles.proteggiBtn}
+          onPress={handleProteggiFoto}
+          disabled={proteggendo}
+          accessibilityRole="button"
+        >
+          <Ionicons name="lock-closed-outline" size={14} color={colors.textSecondary} />
+          <Text style={styles.proteggiBtnText}>
+            {proteggendo ? 'Controllo le foto…' : 'Controlla i link vecchi delle foto'}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+
+      {selectedStudentId && consensoFoto === 'no' ? (
+        <Card variant="outlined" style={styles.consensoCard}>
+          <View style={styles.consensoRiga}>
+            <Ionicons name="shield-outline" size={18} color={colors.warning} />
+            <Text style={styles.consensoTitolo}>Manca il consenso alle foto posturali</Text>
+          </View>
+          <Text style={styles.consensoTesto}>
+            Senza consenso le foto non si scattano, non si analizzano e non si salvano.
+            L'allievo può darlo dall'app (Profilo → Consensi privacy), oppure firmare il
+            modulo su carta: in quel caso registralo qui.
+          </Text>
+          <TouchableOpacity
+            style={styles.consensoBtn}
+            onPress={handleConsensoCartaceo}
+            disabled={registrandoConsenso}
+            accessibilityRole="button"
+          >
+            <Text style={styles.consensoBtnText}>
+              {registrandoConsenso ? 'Sto registrando…' : 'Ho il modulo firmato su carta'}
+            </Text>
+          </TouchableOpacity>
+        </Card>
+      ) : null}
 
       {/* Fotografie - griglia 2x2 */}
       <Text style={styles.sectionTitle}>Fotografie</Text>
@@ -976,10 +1182,14 @@ export const PosturalAssessmentScreen: React.FC = () => {
                       </View>
                       <View style={styles.historyThumbnails}>
                         {assessment.frontImageUrl ? (
-                          <Image source={{ uri: assessment.frontImageUrl }} style={styles.historyThumb} />
+                          <FotoPostura assessmentId={assessment.id} vista="front" style={styles.historyThumb} />
                         ) : null}
                         {(getSideLeftUrl(assessment) || getSideRightUrl(assessment)) ? (
-                          <Image source={{ uri: getSideLeftUrl(assessment) || getSideRightUrl(assessment) }} style={styles.historyThumb} />
+                          <FotoPostura
+                            assessmentId={assessment.id}
+                            vista={getSideLeftUrl(assessment) ? 'side_left' : 'side_right'}
+                            style={styles.historyThumb}
+                          />
                         ) : null}
                       </View>
                     </View>
@@ -1029,7 +1239,7 @@ export const PosturalAssessmentScreen: React.FC = () => {
               {/* Foto per vista */}
               {PHOTO_VIEWS.map((pv) => {
                 const images = comparisonAssessments
-                  .map((a) => ({ url: getAssessmentImageUrl(a, pv.key), date: toDate(a.date) }))
+                  .map((a) => ({ id: a.id, url: getAssessmentImageUrl(a, pv.key), date: toDate(a.date) }))
                   .filter((x) => !!x.url);
                 if (images.length === 0) return null;
                 return (
@@ -1039,7 +1249,7 @@ export const PosturalAssessmentScreen: React.FC = () => {
                       <View style={styles.compImageRow}>
                         {images.map((img, i) => (
                           <View key={i} style={styles.compImageCol}>
-                            <Image source={{ uri: img.url }} style={styles.compImage} />
+                            <FotoPostura assessmentId={img.id} vista={pv.key} style={styles.compImage} />
                             <Text style={styles.compImageDate}>
                               {img.date.toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: '2-digit' })}
                             </Text>
@@ -1243,14 +1453,14 @@ export const PosturalAssessmentScreen: React.FC = () => {
                 {/* Foto */}
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: spacing.sm }}>
                   <View style={styles.compImageRow}>
-                    {[
-                      { url: detailAssessment.frontImageUrl, label: 'Frontale' },
-                      { url: getSideLeftUrl(detailAssessment), label: 'Lat. SX' },
-                      { url: getSideRightUrl(detailAssessment), label: 'Lat. DX' },
-                      { url: detailAssessment.backImageUrl, label: 'Posteriore' },
-                    ].filter((p) => !!p.url).map((p, i) => (
+                    {([
+                      { url: detailAssessment.frontImageUrl, label: 'Frontale', vista: 'front' },
+                      { url: getSideLeftUrl(detailAssessment), label: 'Lat. SX', vista: 'side_left' },
+                      { url: getSideRightUrl(detailAssessment), label: 'Lat. DX', vista: 'side_right' },
+                      { url: detailAssessment.backImageUrl, label: 'Posteriore', vista: 'back' },
+                    ] as { url: string; label: string; vista: PhotoView }[]).filter((p) => !!p.url).map((p, i) => (
                       <View key={i} style={styles.compImageCol}>
-                        <Image source={{ uri: p.url }} style={styles.compImage} />
+                        <FotoPostura assessmentId={detailAssessment.id} vista={p.vista} style={styles.compImage} />
                         <Text style={styles.compImageDate}>{p.label}</Text>
                       </View>
                     ))}
@@ -1334,6 +1544,21 @@ export const PosturalAssessmentScreen: React.FC = () => {
                       ))}
                     </Card>
                   </>
+                ) : null}
+
+                {/* Eliminare: solo il titolare, e con le foto (13 dicembre 2026) */}
+                {isOwner ? (
+                  <TouchableOpacity
+                    style={styles.eliminaBtn}
+                    onPress={() => handleEliminaValutazione(detailAssessment)}
+                    disabled={eliminando}
+                    accessibilityRole="button"
+                  >
+                    <Ionicons name="trash-outline" size={16} color={colors.error} />
+                    <Text style={styles.eliminaBtnText}>
+                      {eliminando ? 'Sto eliminando…' : 'Elimina valutazione e foto'}
+                    </Text>
+                  </TouchableOpacity>
                 ) : null}
 
                 <View style={{ height: 60 }} />
@@ -1549,6 +1774,23 @@ const styles = StyleSheet.create({
   historyThumb: { width: 36, height: 48, borderRadius: borderRadius.sm },
   historyAiNote: { fontSize: fontSize.xs, color: colors.info, marginTop: spacing.xs, fontStyle: 'italic' },
   detailBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: spacing.xs, alignSelf: 'flex-end' },
+  eliminaBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    marginTop: spacing.lg, paddingVertical: spacing.sm, borderRadius: borderRadius.md,
+    borderWidth: 1, borderColor: colors.error,
+  },
+  eliminaBtnText: { color: colors.error, fontSize: fontSize.sm, fontWeight: '600' },
+  consensoCard: { marginTop: spacing.sm, marginBottom: spacing.sm },
+  proteggiBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginTop: spacing.sm, paddingVertical: 4 },
+  proteggiBtnText: { color: colors.textSecondary, fontSize: fontSize.sm, textDecorationLine: 'underline' },
+  consensoRiga: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  consensoTitolo: { color: colors.text, fontSize: fontSize.md, fontWeight: '600', flexShrink: 1 },
+  consensoTesto: { color: colors.textSecondary, fontSize: fontSize.sm, lineHeight: 19, marginTop: 6 },
+  consensoBtn: {
+    marginTop: spacing.sm, alignSelf: 'flex-start', paddingVertical: 8, paddingHorizontal: spacing.md,
+    borderRadius: borderRadius.round, backgroundColor: colors.primary,
+  },
+  consensoBtnText: { color: colors.white, fontSize: fontSize.sm, fontWeight: '600' },
   detailBtnText: { fontSize: fontSize.xs, color: colors.accent, fontWeight: '600' },
 
   // Comparison modal

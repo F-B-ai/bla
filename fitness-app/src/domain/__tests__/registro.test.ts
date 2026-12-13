@@ -358,3 +358,27 @@ describe('le righe degli accessi si leggono senza buchi', () => {
     expect(pesoVoce({ ...base, azione: 'modificato', oggetto: 'accesso', oggettoNome: '' })).toBe('alta');
   });
 });
+
+// 13 dicembre 2026 — le righe della postura, scritte dal server
+describe('postura e consenso nel Registro', () => {
+  const base = { chi: 'u1', chiNome: 'Francesco Busanca', ruolo: 'owner', oggettoId: 's1', quando: new Date() };
+  it('chi ha aperto le foto di chi', () => {
+    expect(descriviVoce({ ...base, azione: 'visto', oggetto: 'valutazione', oggettoNome: 'Mario Rossi' }))
+      .toBe('Francesco Busanca ha aperto le foto della valutazione posturale di Mario Rossi');
+  });
+  it('eliminazione di una valutazione', () => {
+    expect(descriviVoce({ ...base, azione: 'eliminato', oggetto: 'valutazione', oggettoNome: 'Mario Rossi' }))
+      .toBe('Francesco Busanca ha eliminato valutazione posturale di Mario Rossi');
+  });
+  it('consenso registrato su carta', () => {
+    expect(descriviVoce({ ...base, azione: 'registrato', oggetto: 'consenso', oggettoNome: 'Mario Rossi' }))
+      .toBe('Francesco Busanca ha registrato il consenso alle foto posturali di Mario Rossi');
+  });
+  it('senza nome la frase non resta monca', () => {
+    expect(descriviVoce({ ...base, azione: 'visto', oggetto: 'valutazione', oggettoNome: '' }))
+      .toBe('Francesco Busanca ha aperto le foto della valutazione posturale di un allievo');
+  });
+  it("l'eliminazione resta tra le righe da guardare", () => {
+    expect(pesoVoce({ ...base, azione: 'eliminato', oggetto: 'valutazione', oggettoNome: 'Mario Rossi' })).toBe('alta');
+  });
+});

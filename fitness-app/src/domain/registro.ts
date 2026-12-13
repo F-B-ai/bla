@@ -43,7 +43,11 @@ export type AzioneRegistro =
   | 'esportato'
   // 11 novembre 2026: chi ha provato a fare una cosa che non gli
   // spetta, e il server l'ha respinto. Lo scrive solo il server.
-  | 'tentato';
+  | 'tentato'
+  // 13 dicembre 2026: chi ha aperto le foto posturali di un allievo,
+  // e chi ha registrato un consenso firmato su carta. Solo il server.
+  | 'visto'
+  | 'registrato';
 
 export type OggettoRegistro =
   | 'allievo'
@@ -57,7 +61,11 @@ export type OggettoRegistro =
   // 11 novembre 2026: email, password, ruolo, creazione e
   // cancellazione di un accesso. Lo scrive solo il server.
   | 'accesso'
-  | 'applicazione';
+  | 'applicazione'
+  // 13 dicembre 2026: la valutazione posturale (foto e misure) e il
+  // consenso alle foto. Righe scritte solo dal server.
+  | 'valutazione'
+  | 'consenso';
 
 export interface VoceRegistro {
   id?: string;
@@ -90,6 +98,8 @@ const ETICHETTE_AZIONE: Record<AzioneRegistro, string> = {
   assegnato: 'ha assegnato',
   esportato: 'ha esportato',
   tentato: 'ha tentato di',
+  visto: 'ha aperto le foto della',
+  registrato: 'ha registrato',
 };
 
 const ETICHETTE_OGGETTO: Record<OggettoRegistro, string> = {
@@ -103,6 +113,8 @@ const ETICHETTE_OGGETTO: Record<OggettoRegistro, string> = {
   avviso: 'avviso',
   accesso: "l'accesso di",
   applicazione: "nell'applicazione",
+  valutazione: 'valutazione posturale di',
+  consenso: 'il consenso alle foto posturali di',
 };
 
 export const nomeAzione = (a: AzioneRegistro): string =>
@@ -139,7 +151,10 @@ export const descriviVoce = (v: VoceRegistro): string => {
   }
 
   const tipo = nomeOggetto(v.oggetto);
-  const coda = cosa ? `${tipo} ${cosa}` : tipo;
+  // «…valutazione posturale di» senza un nome dopo resterebbe monca
+  // come «l'accesso di»: senza nome si dice «di un allievo».
+  const vuotoMonco = !cosa && /\bdi$/.test(tipo);
+  const coda = cosa ? `${tipo} ${cosa}` : vuotoMonco ? `${tipo} un allievo` : tipo;
   return `${chi} ${nomeAzione(v.azione)} ${coda}`.replace(/\s+/g, ' ').trim();
 };
 
