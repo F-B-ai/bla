@@ -3,7 +3,8 @@
 #
 # QUANDO SCATTA (mai per sbaglio):
 #  - push il cui messaggio di commit ha "[deploy]" NELLA PRIMA RIGA
-#  - oppure avvio manuale dalla tab Actions (workflow_dispatch)
+#  - oppure avvio manuale dalla tab Actions (workflow_dispatch);
+#    la casella «funzioni» pubblica anche le Cloud Functions
 #
 # La prima riga, e non tutto il messaggio: il corpo deve poter
 # parlare della pubblicazione senza provocarla. Vedi il commento
@@ -22,6 +23,11 @@ name: Deploy to Firebase (ESSĒRE)
 
 on:
   workflow_dispatch:
+    inputs:
+      funzioni:
+        description: "Pubblica anche le Cloud Functions"
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -61,12 +67,15 @@ jobs:
         env:
           MESSAGGIO: ${{ github.event.head_commit.message }}
           EVENTO: ${{ github.event_name }}
+          FUNZIONI_MANUALE: ${{ inputs.funzioni }}
         run: |
           set -euo pipefail
           if [ "$EVENTO" = "workflow_dispatch" ]; then
             echo "Avvio manuale: si pubblica."
             echo "pubblica=true"  >> "$GITHUB_OUTPUT"
-            echo "funzioni=false" >> "$GITHUB_OUTPUT"
+            if [ "${FUNZIONI_MANUALE:-false}" = "true" ]; then F=true; else F=false; fi
+            echo "funzioni=$F" >> "$GITHUB_OUTPUT"
+            echo "Cloud Functions: $F"
             exit 0
           fi
           PRIMA=$(printf '%s' "${MESSAGGIO:-}" | tr -d '\r' | head -n 1)
