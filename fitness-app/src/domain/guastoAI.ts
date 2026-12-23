@@ -37,7 +37,46 @@ export type Guasto =
   /** il credito del fornitore AI è finito */
   | 'credito_esaurito'
   /** il servizio ha risposto, ma a vuoto */
-  | 'risposta_vuota';
+  | 'risposta_vuota'
+  /** Anthropic rifiuta la chiave del server (scaduta, revocata, sbagliata) */
+  | 'chiave_rifiutata'
+  /** il modello AI chiesto non esiste più o non è disponibile */
+  | 'modello_non_disponibile';
+
+// ============================================================
+// «ERRORE 502» E BASTA — 23 dicembre 2026
+// ------------------------------------------------------------
+// La chat dell'Assistente ha risposto per ore «errore 502» a ogni
+// domanda. Il gateway sapeva perché: Anthropic glielo aveva detto.
+// Ma il motivo non arrivava sullo schermo — il client leggeva la
+// risposta due volte e la seconda volta era vuota — e la frase
+// finale diceva «Non è la chiave» senza saperlo.
+//
+// Da qui in poi il gateway passa lo stato di Anthropic, e il client
+// lo legge: se è la chiave lo dice, se è il modello lo dice, e il
+// numero di Anthropic va sempre sullo schermo.
+// ============================================================
+
+/** Quello che il gateway riferisce di Anthropic, se c'è. */
+export interface RispostaAnthropic {
+  /** lo stato HTTP di Anthropic, 0 se non raggiunto, null se ignoto */
+  stato: number | null;
+  tipo: string;
+  messaggio: string;
+}
+
+/** Legge il corpo del gateway e tira fuori il motivo di Anthropic. */
+export const leggiAnthropic = (corpo = ''): RispostaAnthropic => {
+  let j: any = null;
+  try { j = JSON.parse(corpo || ''); } catch { j = null; }
+  if (!j || typeof j !== 'object') return { stato: null, tipo: '', messaggio: '' };
+  const stato = typeof j.anthropicStatus === 'number' ? j.anthropicStatus : null;
+  return {
+    stato,
+    tipo: String(j.anthropicType || ''),
+    messaggio: String(j.detail || j.message || ''),
+  };
+};
 
 /**
  * Legge la risposta del gateway e dice che cosa è successo.
@@ -59,6 +98,19 @@ export const leggiGuastoGateway = (stato: number, corpo = ''): Guasto | null => 
   if (stato === 401 || stato === 403) return 'sessione_scaduta';
 
   if (stato === 502) {
+    const a = leggiAnthropic(corpo);
+    const dettaglio = `${a.tipo} ${a.messaggio}`.toLowerCase();
+    if (a.stato === 401 || a.stato === 403
+      || dettaglio.includes('authentication_error')
+      || dettaglio.includes('permission_error')
+      || dettaglio.includes('x-api-key')
+      || dettaglio.includes('api key')) {
+      return 'chiave_rifiutata';
+    }
+    if ((a.stato === 404 || dettaglio.includes('not_found_error'))
+      && dettaglio.includes('model')) {
+      return 'modello_non_disponibile';
+    }
     const parlaDiCredito = testo.includes('credit') || testo.includes('quota')
       || testo.includes('payment') || testo.includes('billing');
     return parlaDiCredito ? 'credito_esaurito' : 'server_in_errore';
@@ -156,6 +208,28 @@ export const spiegaGuasto = (g: Guasto): Spiegazione => {
         ritentabile: true,
       };
 
+    case 'chiave_rifiutata':
+      return {
+        titolo: 'La chiave AI del server è stata rifiutata',
+        testo:
+          'Anthropic non accetta più la chiave con cui ESSĒRE si collega: '
+          + 'è scaduta, revocata o sostituita. Non è la tua connessione e non è '
+          + 'nell\'app: va creata una chiave nuova SENZA SCADENZA su '
+          + 'console.anthropic.com, caricata in Secret Manager (ANTHROPIC_API_KEY) '
+          + 'e poi vanno riavviate le funzioni.',
+        ritentabile: false,
+      };
+
+    case 'modello_non_disponibile':
+      return {
+        titolo: 'Modello AI non più disponibile',
+        testo:
+          'Il modello AI usato da questa funzione non è più offerto da Anthropic. '
+          + 'Va aggiornato il nome del modello nel server (functions/src/ai.ts) '
+          + 'e ripubblicate le funzioni. Non dipende da te né dalla connessione.',
+        ritentabile: false,
+      };
+
     case 'server_in_errore':
     default:
       return {
@@ -230,7 +304,17 @@ export const messaggioDopoGateway = (
 
   const g = leggiGuastoGateway(motivo.stato, motivo.dettaglio || '');
   const base = g ? messaggioGuasto(g) : 'Il servizio AI non ha risposto.';
-  const stato = motivo.stato > 0 ? ` (errore ${motivo.stato})` : '';
+  const a = leggiAnthropic(motivo.dettaglio || '');
+  const daAnthropic = a.stato !== null && a.stato > 0
+    ? ` — Anthropic ${a.stato}${a.messaggio ? `: ${a.messaggio.slice(0, 120)}` : ''}`
+    : '';
+  const stato = motivo.stato > 0 ? ` (errore ${motivo.stato}${daAnthropic})` : '';
+
+  // Quando la causa È la chiave del server, «non è la chiave» sarebbe
+  // una bugia: si dice la verità e basta.
+  if (g === 'chiave_rifiutata' || g === 'modello_non_disponibile') {
+    return `${base}${stato}`;
+  }
 
   // Il numero dell'errore si scrive sempre: è l'unica cosa che
   // permette di capire che cosa è successo davvero, e costa niente.

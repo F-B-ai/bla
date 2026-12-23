@@ -291,22 +291,43 @@ export const aiMessages = onRequest(
           messages: allMessages,
         }),
       });
-    } catch {
-      res.status(502).json({error: "Servizio AI non raggiungibile"});
+    } catch (e) {
+      // Il motivo va nel log: senza, un 502 non si può spiegare.
+      console.error("aiMessages: Anthropic non raggiungibile", {
+        feature: feature || "generic", model,
+        errore: String((e as Error)?.message || e).slice(0, 300),
+      });
+      res.status(502).json({
+        error: "AI_UNREACHABLE",
+        message: "Servizio AI non raggiungibile",
+        anthropicStatus: 0,
+      });
       return;
     }
 
-    const data = await anthropicRes.json() as {
+    // Anthropic risponde in JSON; se arrivasse altro (pagina di un
+    // proxy), non deve far cadere la funzione.
+    const data = await anthropicRes.json().catch(() => ({})) as {
       content?: Array<{type: string; text?: string}>;
       model?: string;
       usage?: {input_tokens?: number; output_tokens?: number;
         cache_read_input_tokens?: number;
         cache_creation_input_tokens?: number};
-      error?: {message?: string};
+      error?: {type?: string; message?: string};
       stop_reason?: string;
     };
 
     if (!anthropicRes.ok) {
+      // 23 dicembre 2026: per ore la chat ha detto solo «errore 502».
+      // Il motivo di Anthropic c'era, ma non finiva né nel log né sullo
+      // schermo. Qui si scrive: stato, tipo, messaggio, modello. La
+      // chiave no: il messaggio di Anthropic non la contiene mai.
+      console.error("aiMessages: Anthropic ha rifiutato", {
+        anthropicStatus: anthropicRes.status,
+        tipo: data.error?.type || "",
+        messaggio: (data.error?.message || "").slice(0, 300),
+        feature: feature || "generic", model,
+      });
       // Mai inoltrare dettagli interni/chiavi: messaggio pulito + status
       const status = anthropicRes.status === 429 ? 429 : 502;
       res.status(status).json({
@@ -315,6 +336,8 @@ export const aiMessages = onRequest(
           "Servizio AI momentaneamente sovraccarico. Riprova tra poco." :
           `Errore del servizio AI (${anthropicRes.status}).`,
         detail: (data.error?.message || "").slice(0, 200),
+        anthropicStatus: anthropicRes.status,
+        anthropicType: data.error?.type || "",
       });
       return;
     }

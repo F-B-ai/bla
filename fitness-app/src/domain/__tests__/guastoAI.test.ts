@@ -206,3 +206,46 @@ describe('il servizio AI e la composizione corporea', () => {
     expect(schermata).not.toContain('API Key mancante');
   });
 });
+
+// ============================================================
+// 23 DICEMBRE 2026: «ERRORE 502» SENZA MOTIVO
+// La chat dell'Assistente rispondeva solo «errore 502». Il motivo di
+// Anthropic deve arrivare sullo schermo, e «Non è la chiave» non si
+// dice quando è proprio la chiave.
+// ============================================================
+describe('il motivo di Anthropic arriva sullo schermo', () => {
+  const corpo = (anthropicStatus: number, detail: string, anthropicType = '') =>
+    JSON.stringify({ error: 'AI_ERROR', message: `Errore del servizio AI (${anthropicStatus}).`,
+      detail, anthropicStatus, anthropicType });
+
+  it('chiave rifiutata da Anthropic (401)', () => {
+    const c = corpo(401, 'invalid x-api-key', 'authentication_error');
+    expect(leggiGuastoGateway(502, c)).toBe('chiave_rifiutata');
+    const m = messaggioDopoGateway({ stato: 502, dettaglio: c }, true);
+    expect(m).toContain('Anthropic 401');
+    expect(m).not.toContain('Non è la chiave');
+  });
+
+  it('modello non più disponibile (404)', () => {
+    const c = corpo(404, 'model: claude-sonnet-4-5', 'not_found_error');
+    expect(leggiGuastoGateway(502, c)).toBe('modello_non_disponibile');
+    expect(messaggioDopoGateway({ stato: 502, dettaglio: c }, false)).toContain('Anthropic 404');
+  });
+
+  it('il credito resta credito', () => {
+    const c = corpo(400, 'Your credit balance is too low to access the Anthropic API.', 'invalid_request_error');
+    expect(leggiGuastoGateway(502, c)).toBe('credito_esaurito');
+  });
+
+  it('un altro rifiuto mostra comunque lo stato di Anthropic', () => {
+    const c = corpo(400, 'messages: text content blocks must be non-empty', 'invalid_request_error');
+    expect(leggiGuastoGateway(502, c)).toBe('server_in_errore');
+    expect(messaggioDopoGateway({ stato: 502, dettaglio: c }, false))
+      .toContain('errore 502 — Anthropic 400: messages: text content blocks');
+  });
+
+  it('un corpo vuoto o non JSON non rompe niente', () => {
+    expect(leggiGuastoGateway(502, '')).toBe('server_in_errore');
+    expect(messaggioDopoGateway({ stato: 502, dettaglio: '<html>' }, false)).toContain('(errore 502)');
+  });
+});

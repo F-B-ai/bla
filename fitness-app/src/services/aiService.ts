@@ -129,11 +129,16 @@ const callClaudeUnaVolta = async (
           + '(Profilo → Esci), poi riprova. Non c\'è nessuna chiave da cambiare.'
         );
       }
+      // La risposta si legge UNA volta sola: leggerla due volte dà un
+      // corpo vuoto, ed è così che il 23 dicembre 2026 sullo schermo
+      // restava solo «errore 502» senza il motivo. Vedi domain/guastoAI.ts.
+      const corpo = await gwRes.text().catch(() => '');
       if (gwRes.status === 502) {
         // Il gateway ha parlato con Anthropic e Anthropic ha rifiutato.
         // Il caso che capita davvero — e che non deve mai cogliere di
         // sorpresa davanti a un cliente — è il credito esaurito.
-        const err = await gwRes.json().catch(() => ({} as any));
+        let err: any = {};
+        try { err = JSON.parse(corpo); } catch { err = {}; }
         const dettaglio = `${err?.detail || ''} ${err?.message || ''}`.toLowerCase();
         if (dettaglio.includes('credit') || dettaglio.includes('billing')
           || dettaglio.includes('quota') || dettaglio.includes('payment')) {
@@ -143,11 +148,18 @@ const callClaudeUnaVolta = async (
             + 'credito rientra, tutto riparte da solo. Non c\'è nulla da cambiare nell\'app.'
           );
         }
+        // Chiave rifiutata o modello ritirato: il ramo legacy non li
+        // risolve, e dirlo subito è l'unica cosa utile.
+        const g502 = leggiGuastoGateway(502, corpo);
+        if (g502 === 'chiave_rifiutata' || g502 === 'modello_non_disponibile') {
+          throw new Error('AI_FATAL: ' + messaggioDopoGateway({ stato: 502, dettaglio: corpo }, false));
+        }
         // altri 502: si tenta comunque il ramo legacy
       }
       if (gwRes.status === 403 || gwRes.status === 429) {
         // Consenso mancante o quota esaurita: errori definitivi, niente fallback
-        const err = await gwRes.json().catch(() => ({}));
+        let err: any = {};
+        try { err = JSON.parse(corpo); } catch { err = {}; }
         throw new Error(`AI_FATAL: ${err?.message || 'Richiesta non consentita.'}`);
       }
       // Il 503 (e il 500 che parla di fatturazione) NON si nascondono
@@ -156,7 +168,6 @@ const callClaudeUnaVolta = async (
       // «controlla la connessione internet» mentre la connessione
       // andava benissimo. Vedi domain/guastoAI.ts.
       if (gwRes.status === 503 || gwRes.status >= 500) {
-        const corpo = await gwRes.text().catch(() => '');
         const g = leggiGuastoGateway(gwRes.status, corpo);
         if (g === 'servizio_sospeso' || g === 'credito_esaurito') {
           throw new Error('AI_FATAL: ' + messaggioGuasto(g));
@@ -168,7 +179,7 @@ const callClaudeUnaVolta = async (
       // in poi la verità è QUESTA, non quello che dirà lui.
       motivoGateway = {
         stato: gwRes.status,
-        dettaglio: await gwRes.text().catch(() => ''),
+        dettaglio: corpo,
       };
     }
   } catch (e) {
