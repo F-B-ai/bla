@@ -194,7 +194,15 @@ export const analizzaAccessi = (
       });
     }
 
-    const ingresso = data(a.ultimoIngresso);
+    // 23 dicembre 2026: Antonio risultava «Non entra da 65 giorni» con
+    // l'ultima attività di quella sera. L'ultimo ingresso è il login con
+    // la password; chi resta collegato non lo rifà, ma usa l'app ogni
+    // giorno. Conta il più recente fra i due.
+    const login = data(a.ultimoIngresso);
+    const attivita = data(a.ultimaAttivita);
+    const ingresso = login && attivita
+      ? (attivita.getTime() > login.getTime() ? attivita : login)
+      : (login || attivita);
     if (staff && !a.disabilitato && !schedaDisattivata) {
       if (!ingresso) {
         segnalazioni.push({ gravita: 'bassa', testo: 'Non è mai entrato.' });

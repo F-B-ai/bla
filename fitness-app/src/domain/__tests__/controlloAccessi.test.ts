@@ -241,3 +241,26 @@ describe('elimina tutti i senza scheda', () => {
     expect(sceltaEliminaInBlocco([null as never, {} as never])).toEqual({ daEliminare: [], protetti: [] });
   });
 });
+
+// 23 dicembre 2026: «Non entra da 65 giorni» per chi aveva usato l'app
+// quella sera stessa. Conta l'ultima attività, non solo il login.
+describe('chi resta collegato non è «assente»', () => {
+  const conAttivita = (login: number, attivita: number | null) => accounts().map((a) =>
+    a.uid === 'anto'
+      ? { ...a, ultimoIngresso: giorniFa(login), ultimaAttivita: attivita === null ? null : giorniFa(attivita) }
+      : a);
+  const assente = (r: ReturnType<typeof riga>) => r.segnalazioni.some((s) => s.testo.startsWith('Non entra da'));
+
+  it('login vecchio di 65 giorni ma attività di oggi: nessuna segnalazione', () => {
+    expect(assente(riga('anto', conAttivita(65, 0)))).toBe(false);
+  });
+
+  it('login e attività entrambi vecchi: la segnalazione resta, con i giorni giusti', () => {
+    const r = riga('anto', conAttivita(80, 45));
+    expect(r.segnalazioni.find((s) => s.testo.startsWith('Non entra da'))?.testo).toBe('Non entra da 45 giorni.');
+  });
+
+  it('senza attività registrata vale il login, come prima', () => {
+    expect(assente(riga('anto', conAttivita(65, null)))).toBe(true);
+  });
+});
