@@ -8,8 +8,10 @@ import {
   where,
   Timestamp,
 } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { db, storage } from '../config/firebase';
+import { ref, uploadBytes } from 'firebase/storage';
+import { httpsCallable } from 'firebase/functions';
+import { db, storage, functions } from '../config/firebase';
+import { VistaPostura } from '../domain/accessoPostura';
 import { PosturalAssessment, PosturalFinding, PosturalArea } from '../types';
 import { emitTwinEvent } from './twinEventService';
 import { CONFIDENCE } from '../domain/twinEvents';
@@ -68,24 +70,124 @@ export const getStudentAssessments = async (
   return results;
 };
 
+/**
+ * Carica una foto e restituisce il suo PERCORSO nell'archivio
+ * («postural/…»), non un link.
+ *
+ * 13 dicembre 2026: fino a oggi si salvava il link (getDownloadURL),
+ * che apre la foto a chiunque lo abbia, qualunque cosa dicano le
+ * regole. Adesso la foto la consegna solo il server, a chi segue
+ * l'allievo: vedi `fotoPosturaDalServer`.
+ */
 export const uploadPosturalImage = async (
   studentId: string,
   imageUri: string,
-  view: 'front' | 'side_left' | 'side_right' | 'back'
+  view: VistaPostura
 ): Promise<string> => {
   const timestamp = Date.now();
-  const imageRef = ref(
-    storage,
-    `postural/${studentId}/${view}_${timestamp}.jpg`
-  );
+  const percorso = `postural/${studentId}/${view}_${timestamp}.jpg`;
+  const imageRef = ref(storage, percorso);
 
   const response = await fetch(imageUri);
   const blob = await response.blob();
-  await uploadBytes(imageRef, blob);
+  await uploadBytes(imageRef, blob, { contentType: blob.type || 'image/jpeg' });
 
-  return getDownloadURL(imageRef);
+  return percorso;
 };
 
+// ------------------------------------------------------------
+// LE FOTO, DAL SERVER
+// ------------------------------------------------------------
+// La foto arriva dal server come dati (data URI), solo a chi ha
+// diritto: il titolare, l'allievo, chi lo segue. Si tengono in
+// memoria le ultime, così riaprire lo storico non le richiede tutte.
+
+const MASSIMO_IN_MEMORIA = 40;
+const fotoInMemoria = new Map<string, Promise<string | null>>();
+
+interface RispostaFoto { vuota?: boolean; mancante?: boolean; mime?: string; base64?: string }
+
+/** La foto di una vista, come data URI; `null` se quella vista non ha foto. */
+export const fotoPosturaDalServer = (
+  assessmentId: string,
+  vista: VistaPostura
+): Promise<string | null> => {
+  const chiave = `${assessmentId}|${vista}`;
+  const gia = fotoInMemoria.get(chiave);
+  if (gia) return gia;
+  const p = httpsCallable<{ assessmentId: string; vista: VistaPostura }, RispostaFoto>(functions, 'fotoPostura')(
+    { assessmentId, vista }
+  ).then((r) => {
+    const d = r.data || {};
+    if (d.vuota || !d.base64) return null;
+    return `data:${d.mime || 'image/jpeg'};base64,${d.base64}`;
+  });
+  // Un errore non resta in memoria: la volta dopo si riprova.
+  p.catch(() => fotoInMemoria.delete(chiave));
+  fotoInMemoria.set(chiave, p);
+  if (fotoInMemoria.size > MASSIMO_IN_MEMORIA) {
+    const primo = fotoInMemoria.keys().next().value;
+    if (primo !== undefined) fotoInMemoria.delete(primo);
+  }
+  return p;
+};
+
+/** Un errore del server, detto in modo che si capisca. */
+export const spiegaErroreFoto = (err: unknown): string => {
+  const codice = String((err as { code?: string })?.code || '');
+  if (codice.includes('permission-denied')) return 'Puoi vedere solo le foto degli allievi che segui.';
+  if (codice.includes('not-found')) return 'Valutazione non trovata.';
+  if (codice.includes('unauthenticated')) return 'Sessione scaduta: esci e rientra.';
+  if (codice.includes('unavailable') || codice.includes('deadline-exceeded')) return 'Il server non risponde: riprova.';
+  return 'Foto non disponibile.';
+};
+
+/**
+ * Elimina una valutazione E le sue foto. Solo il titolare: la fa il
+ * server, che lo scrive nel Registro.
+ */
+export const eliminaValutazioneCompleta = async (assessmentId: string): Promise<{ foto: number }> => {
+  const r = await httpsCallable<{ assessmentId: string }, { ok: boolean; foto: number }>(
+    functions, 'eliminaValutazione'
+  )({ assessmentId });
+  for (const k of Array.from(fotoInMemoria.keys())) if (k.startsWith(`${assessmentId}|`)) fotoInMemoria.delete(k);
+  return { foto: r.data?.foto ?? 0 };
+};
+
+/**
+ * Registra il consenso alle foto posturali firmato su carta. Lo può
+ * fare il titolare o chi segue l'allievo; resta scritto chi l'ha
+ * raccolto e quando.
+ */
+export const registraConsensoCartaceo = async (studentId: string): Promise<void> => {
+  await httpsCallable<{ studentId: string }, { ok: boolean }>(functions, 'registraConsensoCartaceo')({ studentId });
+};
+
+export interface EsitoProtezione {
+  provaASecco: boolean;
+  foto: number;
+  fotoConLink: number;
+  valutazioni: number;
+  valutazioniConLink: number;
+  linkSpenti?: number;
+  valutazioniAggiornate?: number;
+  errori?: number;
+}
+
+/**
+ * Spegne i link vecchi delle foto posturali. Senza `conferma` conta e
+ * basta (prova a secco). Solo il titolare.
+ */
+export const proteggiFotoPosturali = async (conferma: boolean): Promise<EsitoProtezione> => {
+  const r = await httpsCallable<{ conferma: boolean }, EsitoProtezione>(functions, 'proteggiFotoPosturali')({ conferma });
+  if (conferma) fotoInMemoria.clear();
+  return r.data;
+};
+
+/**
+ * @deprecated 13 dicembre 2026: cancellava la scheda e lasciava le foto
+ * nell'archivio. Usa `eliminaValutazioneCompleta`.
+ */
 export const deleteAssessment = async (assessmentId: string): Promise<void> => {
   await deleteDoc(doc(db, ASSESSMENTS_COLLECTION, assessmentId));
 };
